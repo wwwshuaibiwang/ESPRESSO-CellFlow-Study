@@ -1,0 +1,9 @@
+block,condition,gt_events,gt_total,cs_events,cs_total
+1,complete,10,100,9,100
+1,partial,12,100,14,100
+2,complete,11,100,10,100
+2,partial,10,100,11,100
+3,complete,13,100,13,100
+3,partial,11,100,12,100
+4,complete,8,100,8,100
+4,partial,10,100,12,100
