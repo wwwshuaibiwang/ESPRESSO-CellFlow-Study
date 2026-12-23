@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+from http.client import IncompleteRead
 import json
 from pathlib import Path
 import shutil
@@ -15,7 +16,8 @@ NAME = "cellflow.hdf5.zst"
 SIZE = 2755481980
 CHECKSUM = "md5:26cc7646599c1b3f965b5c509809a86f"
 CHUNK = 2**20
-MAX_OUT = 22 * 2**30
+HDF_BYTES = 27_169_301_960  # HDF5 end-of-address in the published v0 superblock
+MAX_OUT = 30 * 2**30
 
 
 def verify(path, checksum, size=SIZE):
@@ -61,7 +63,7 @@ def download(dest, checksum, size=SIZE):
                         out.write(block)
                         if out.tell() // (128 * CHUNK) != (out.tell() - len(block)) // (128 * CHUNK):
                             print(f"{out.tell()/size:.0%}", flush=True)
-        except (URLError, TimeoutError, ConnectionError) as exc:
+        except (URLError, TimeoutError, ConnectionError, IncompleteRead) as exc:
             if attempt == 3:
                 raise
             print(f"Network error: {exc}. Retrying...", flush=True)
@@ -70,7 +72,7 @@ def download(dest, checksum, size=SIZE):
     part.replace(dest)
 
 
-def decompress(archive, dest):
+def decompress(archive, dest, expected_size=None):
     import h5py
     import zstandard
     part = dest.with_suffix(".hdf5.part")
@@ -82,9 +84,13 @@ def decompress(archive, dest):
                 if out.tell() + len(chunk) > MAX_OUT:
                     raise ValueError("Unexpectedly large archive")
                 out.write(chunk)
+                if out.tell() % (2**30) == 0:
+                    print(f"Uncompressed {out.tell() // 2**30} GiB", flush=True)
     with h5py.File(part, "r") as data:
-        if not len(data):
-            raise ValueError("No HDF5 objects")
+        if "correlated_circuits" not in data:
+            raise ValueError("Missing correlated_circuits in the archive")
+    if expected_size is not None and part.stat().st_size < expected_size:
+        raise ValueError("HDF5 data is incomplete. Check the archive and disk space.")
     part.replace(dest)
 
 
@@ -99,13 +105,19 @@ def main():
         print("Using existing HDF5. No network access. Source checksum not rechecked.")
         return
     free = shutil.disk_usage(args.dir).free
-    if free < 18 * 2**30 + (0 if archive.exists() else SIZE):
-        raise SystemExit("Insufficient space. Reserve about 24 GiB on the data volume.")
+    partial = args.dir / (NAME + '.part')
+    pending = 0 if archive.exists() else SIZE
+    if partial.is_file() and pending:
+        pending = max(0, SIZE - partial.stat().st_size)
+    old_out = target.with_suffix('.hdf5.part')
+    reusable = old_out.stat().st_size if old_out.is_file() else 0
+    if free + reusable < HDF_BYTES + pending + 2**30:
+        raise SystemExit("Insufficient space. Reserve about 35 GiB on the data volume.")
     checksum = CHECKSUM
     print("Source:", BASE, NAME, checksum, flush=True)
     download(archive, checksum)
     print("Verified. Decompressing...", flush=True)
-    decompress(archive, target)
+    decompress(archive, target, expected_size=HDF_BYTES)
     (args.dir / "source.json").write_text(json.dumps(
         {"record": BASE, "name": NAME, "compressed_bytes": SIZE, "checksum": checksum},
         indent=2) + "\n", encoding="utf-8")

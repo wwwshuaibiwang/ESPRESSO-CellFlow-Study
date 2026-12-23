@@ -67,6 +67,32 @@ class StudyTests(unittest.TestCase):
         self.assertEqual([r["missing_entry"] for r in rows], [0, .5, .9, .5])
         self.assertEqual([r["missing_exit"] for r in rows], [0, .5, .9, .9])
 
+    def test_omission_bounds(self):
+        rows = study.omission_controls(range(1, 101))
+        self.assertEqual(rows, study.omission_controls(range(1, 101)))
+        self.assertEqual([r["retained"] for r in rows], [90, 50, 10])
+        for row in rows:
+            self.assertLessEqual(row["omit_longest_mean"], row["random_mean"])
+            self.assertLessEqual(row["random_mean"], row["omit_shortest_mean"])
+        self.assertEqual(study.omission_controls([2]), [])
+
+    def test_wrong_preview_rejected(self):
+        import preview
+        with self.assertRaises(ValueError):
+            preview.preview(b"invalid")
+
+    def test_output_limit_covers_record(self):
+        self.assertGreaterEqual(fetch.MAX_OUT, fetch.HDF_BYTES)
+        self.assertGreater(fetch.HDF_BYTES, study.PAPER_PAIRS * 160208)
+
+    def test_counts_report(self):
+        self.fixture()
+        target = self.root / "counts"
+        counts = Path(__file__).parent / "examples" / "synthetic.csv"
+        study.report(target, study.audit(self.path), compare.compare(counts, reps=100))
+        self.assertTrue((target / "omissions.csv").is_file())
+        self.assertEqual(json.loads((target / "comparison.json").read_text())["difference_of_differences"], 2)
+
     def test_limits(self):
         self.assertEqual(study.simulate(2, 5, 0)["missing_entry"], 1)
         self.assertEqual(study.simulate(4, 2, 2)["missing_exit"], 0)
